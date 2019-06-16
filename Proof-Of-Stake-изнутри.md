@@ -1,7 +1,4 @@
-
-# Proof-Of-Stake изнутри
-
-
+Оригинал статьи можно найти [тут](https://medium.com/@jayzzer/proof-of-stake-%D0%B8%D0%B7%D0%BD%D1%83%D1%82%D1%80%D0%B8-319ea2c3a081)
 
 ## Часть 1 — Базовая структура.
 
@@ -21,13 +18,48 @@
 
 Перед тем, как перейти к структуре транзакций, определим класс Account:
 
-<script src="https://gist.github.com/jayzzer/66e933082cf1dc9f25f46de7f41a684c.js"></script>
+```javascript
+class Account {
+    /**
+     * Возвращает баланс кошелька по публичному ключу
+     * 
+     * @param {String} publicKey публичный адрес участника сети
+     * 
+     * @returns {Number} balance
+     */
+    static getBalance(publicKey) {
+        //алгоритм получения баланса
+    }
+}
+
+module.exports = Account;
+```
 
 Класс Account в нашем случае будет содержать всего одну функцию *getBalance*, которая возвращает количество монет на кошельке пользователя по публичному ключу (publicKey). Можно даже сказать, что это одна из самых важных функций, на которой будет основана реализация PoS.
 
 Перейдем к транзакциям:
 
-<iframe src="https://medium.com/media/c16c2bb9a345d1c951b38b440862a2a3" frameborder=0></iframe>
+```javascript
+class Transaction {
+    /**
+     * @constructor
+     * 
+     * @param {String} sender       Адрес отправителя
+     * @param {String} recipient    Адрес получателя
+     * @param {Number} amount       Кол-во переводимых монет
+     * @param {Number} timestamp    Метка создании транзакции
+     */
+    constructor (sender, recipient, amount, timestamp, hash) {
+        this.sender = sender;
+        this.recipient = recipient;
+        this.amount = amount;
+        this.timestamp = timestamp;
+        this.hash = hash;
+    }
+}
+
+module.exports = Transaction;
+```
 
 Хочу заметить, что структура транзакций сильно упрощена. К примеру, нет полей inputs и outputs (используемых, например, в Bitcoin), а есть лишь recipient (получатель) и amount (кол-во монет). Хотя и они нам в рамках данной статьи не нужны.
 
@@ -35,7 +67,48 @@
 
 В отличие от транзакции, где структура может быть одинаковой в любом алгоритме консенсуса, структура блоков разная. NXT для реализации PoS, помимо всего прочего, добавили поля, предназначенные конкретно для forging’а (генерации блоков):
 
-<iframe src="https://medium.com/media/c3e8dd93571483e0709ba3c45bc95407" frameborder=0></iframe>
+```javascript
+class Block {
+    /**
+     * @constructor
+     * 
+     * @param {Number} index номер блока
+     * @param {String} generator публичный ключ создателя блока 
+     * @param {Array<Transaction>} transactions транзакции для блока
+     * @param {Number} timestamp метка времени генерации блока
+     * @param {Number} baseTarget  
+     * @param {String} generationSignature 
+     * @param {String} hash хэш блока
+     */
+    constructor (index, generator, transactions, timestamp, baseTarget, generationSignature, hash) {
+        this.index = index;
+        this.generator = generator;
+        this.transactions = transactions;
+        this.timestamp = timestamp;
+        this.baseTarget = baseTarget;
+        this.generationSignature = generationSignature;
+        this.hash = hash;
+    }
+    
+    /**
+     * Вычисление хэша блока
+     *
+     * @param {Number} index
+     * @param {String} pubKey
+     * @param {Number} timestamp
+     * @param {Number} baseTarget
+     * @param {String} generationSignature
+     */
+    static calcHash(index, pubKey, timestamp, baseTarget, generationSignature) {
+        return crypto
+            .createHash('sha256')
+            .update(index + pubKey + timestamp + baseTarget + generationSignature)
+            .digest('hex');
+    }
+}
+
+module.exports = Block;
+```
 
 С *index*, *hash*, *transactions* и *timestamp,* я думаю, все понятно из названия. Пройдемся по неизвестным:
 
@@ -47,7 +120,43 @@
 
 Класс Mempool будет выполнять функцию хранения неподтвержденных транзакций и их выдачи для нового блока.
 
-<iframe src="https://medium.com/media/2c2ac4cc0b589b01bf33bd82014f9c17" frameborder=0></iframe>
+```javascript
+const BLOCKSIZE = 3;
+let transactions = [];
+
+class Mempool {
+    /**
+     * Добавление транзакции
+     * 
+     * @param transaction 
+     */
+    static addTransaction(transaction) {  
+        transactions.push(transaction);
+    }
+
+    /**
+     * Возврат неподтвержденных транзакций
+     * 
+     * @returns {Array<Transaction>}
+     */
+    static getMempool() {
+        return transactions;
+    }
+
+    /**
+     * Сбор транзакций для нового блока
+     * 
+     * @returns {Array<Transaction>}
+     */
+    static getTransactionsForBlock() {
+        const transactionsForBlock = transactions.splice(0, BLOCKSIZE);
+
+        return transactionsForBlock;
+    }
+}
+
+module.exports = Mempool;
+```
 
 Из всех описанных функций, использовать мы будем только *getTransactionsForBlock*, которая, как понятно из названия, возвращает список транзакций для включения их в новый блок. Остальные функции созданы просто для понимания того, как работает mempool.
 
@@ -55,11 +164,42 @@
 
 Перейдем к классу Blockchain. Он предназначен для хранения и обновления цепочки блоков, функционирования forging’а и прочего. Именно этому классу мы уделим большую часть статьи.
 
-<iframe src="https://medium.com/media/1d689d42eb66f05d9b1af75165084df2" frameborder=0></iframe>
+```javascript
+let _blockchain = [];
+
+class Blockchain {
+    /**
+     * Возвращает массив цепочки блоков
+     * @returns {Array}
+     */
+    static getBlockchain() {
+        return _blockchain;
+    }
+    
+    /**
+     * Возвращает последний блок блокчейна
+     * @returns {Block}
+     */
+    static get latestBlock() {
+        return _blockchain[_blockchain.length - 1];
+    }
+    
+    /**
+     * Добавляет новый блок в цепочку
+     */
+    static addBlock(newBlock) {
+        _blockchain.push(newBlock);
+    }
+}
+
+module.exports = Blockchain;
+```
 
 ### Эффективный баланс
 
-Как вы уже знаете, в PoS вероятность выбора forger’а зависит от баланса аккаунта. В основном используется не просто баланс аккаунта, а так называемый эффективный баланс. В случае того же NXT это баланс 1440 блоков назад, и если он меньше 1000 NXT, то приравнивается к 0, то есть форжинг становится недоступным. Это, если говорить простыми словами, на деле же все чуточку сложнее. Кому интересно, можете заглянуть в их [*исходный код](https://bitbucket.org/JeanLucPicard/nxt/src/a5374fa2700bdd87cb4a2c0e0dce09a0ab87e13d?at=master)*. Для большего понимания самого процесса forging’а, упростим и будем использовать обычный баланс пользователя.
+Как вы уже знаете, в PoS вероятность выбора forger’а зависит от баланса аккаунта. В основном используется не просто баланс аккаунта, а так называемый эффективный баланс. В случае того же NXT это баланс 1440 блоков назад, и если он меньше 1000 NXT, то приравнивается к 0, то есть форжинг становится недоступным. Это, если говорить простыми словами, на деле же все чуточку сложнее. Кому интересно, можете заглянуть в их [исходный код](https://bitbucket.org/JeanLucPicard/nxt/src/a5374fa2700bdd87cb4a2c0e0dce09a0ab87e13d?at=master). Для большего понимания самого процесса forging’а, упростим и будем использовать обычный баланс пользователя.
+
+------
 
 ## Часть 2 — Forging.
 
@@ -79,7 +219,26 @@
 
 Файл *Blockchain.js*:
 
-<iframe src="https://medium.com/media/af60f3a177bdc64b083705b2e55ee29f" frameborder=0></iframe>
+```javascript
+/**
+ * Вычисление 'generation signature'
+ * 
+ * @param {Block} latestBlock - последний блок
+ * @param {String} pubKey - публичный ключ 
+ * 
+ * @returns {String}
+ */
+static computeGenerationSignature(latestBlock, pubKey) {
+    const prevGenerationSignature = latestBlock.generationSignature; //(1)
+    const genSigPlusPubKey = prevGenerationSignature + pubKey; //(2)
+    
+    return crypto.createHash('sha256')
+                .update(genSigPlusPubKey) //(3)
+                .digest('hex');
+}
+```
+
+
 
 1. Берем *generationSignature* предыдущего блока;
 
@@ -91,7 +250,18 @@
 
 Файл *Blockchain.js*:
 
-<iframe src="https://medium.com/media/563b9e5389fafd54c2842bf325502f04" frameborder=0></iframe>
+```javascript
+/**
+ * Вычисление значения 'hit'
+ * 
+ * @param {String} generationSignature
+ *
+ * @returns {Number}
+ */
+static computeHit(generationSignature) {
+    return parseInt( generationSignature.substr(0, 8), 16 );
+}
+```
 
 Тут все тоже очень примитивно. Берем первые 8 байт строки *generationSignature* и преобразовываем их в число. Таким образом, для каждого участника генерируется псевдослучайное число hit.
 
@@ -111,13 +281,49 @@
 
 Файл *Blockchain.js*:
 
-<iframe src="https://medium.com/media/3b0d1980e0f0fb2c3a13b47726677aaf" frameborder=0></iframe>
+```javascript
+/**
+ * Генерация 'target'
+ *
+ * @param {Block} latestBlock - последний блок
+ * @param {Number} timestamp
+ * @param {String} pubKey - публичный ключ forger'а
+ *
+ * @return {Number}
+ */
+static computeTarget(latestBlock, timestamp, pubKey) {
+    const previousBaseTarget = latestBlock.baseTarget;
+
+    const forgerBalance = Account.getBalance(pubKey);
+    const elapsedTime = timestamp - latestBlock.timestamp;
+    
+    return +previousBaseTarget * forgerBalance * elapsedTime;
+}
+```
 
 Все, что нам осталось сделать, это связать hit и target для проверки выполнения условия “победы”. Реализуем это в функции *verifyHit*:
 
 Файл *Blockchain.js*:
 
-<iframe src="https://medium.com/media/c86eedeb5a2984ddfe19244cf12b13c7" frameborder=0></iframe>
+```javascript
+/**
+ * Проверка выполнения условия hit < target
+ *
+ * @param {Block} latestBlock
+ * @param {Number} timestamp
+ * @param {String} pubKey
+ 
+ * @returns {Boolean}
+ */
+static verifyHit(latestBlock, timestamp, pubKey) {
+    const newGenerationSignature = Blockhain.computeGenerationSignature(latestBlock, pubKey);
+    const hit = Blockchain.computeHit(newGenerationSignature);
+    
+    const target = Blockchain.computeTarget(latestBlock, timestamp, pubKey);
+    
+    return hit < target;
+}
+```
 
 Удобство функции *verifyHit* заключается в том, что её можно использовать как при forging’е, когда forger пытается получить право на создание нового блока, так и при проверке очередного блока на выполнение условия.
 
@@ -129,7 +335,34 @@
 
 Файл *Block.js*:
 
-<iframe src="https://medium.com/media/b8900516a9f07f9fb35b72718ea8594b" frameborder=0></iframe>
+```javascript
+/**
+ * Создание нового блока
+ *
+ * @param {Block} latestBlock
+ * @param {Array<Transaction>} transactions
+ * @param {String} pubKey
+ * @param {Number} timestamp
+ *
+ * @returns {Block}
+ */
+static generateBlock(latestBlock, transactions, pubKey, timestamp) {
+    const index = latestBlock.index + 1;
+    
+    //Вычисляем baseTarget
+    const maxTarget = Math.min(2*latestBlock.baseTarget, Block.maxBaseTarget);//(1)
+    const minTarget = Math.max(Math.floor(latestBlock.baseTarget / 2), 1);//(2)
+    const elapsedTime = timestamp - latestBlock.timestamp;
+    const candidate = Math.floor((latestBlock.baseTarget * elapsedTime) / 60);//(3)
+    const baseTarget = Math.min( Math.max(minTarget, candidate), maxTarget );
+    
+    const generationSignature = Blockchain.computeGenerationSignature(latestBlock, pubKey);
+    
+    const hash = Block.calcHash(index, pubKey, timestamp, baseTarget, generationSignature);
+    
+    return new Block(index, pubKey, transactions, timestamp, baseTarget, generationSignature, hash);
+}
+```
 
 Функция довольно простая, однако стоит более подробно рассмотреть вычисление *baseTarget*. Формула для его вычисления:
 
@@ -145,7 +378,31 @@
 
 Файл *Block.js*:
 
-<iframe src="https://medium.com/media/6ed59e27883a585e537214e32469190a" frameborder=0></iframe>
+```javascript
+ 	/**
+ * Начальное кол-во монет в сети
+ * @returns {Number}
+ */
+static get initialCoinAmount() {
+    return 1000000000;
+}
+
+/**
+ * Начальное значение baseTarget
+ * @returns {Number}
+ */
+static get initialBaseTarget() {
+    return 153722867;
+}
+
+/**
+ * Максимально возможное значение baseTarget
+ * @returns {Number}
+ */
+static get maxBaseTarget() {
+    return Block.initialCountAmount * Block.initialBaseTaret;
+}
+```
 
 2. baseTarget должен быть не меньше, чем предыдущий baseTarget/2 и не меньше 1;
 
@@ -165,18 +422,57 @@
 
 Файл *Blockchain.js*:
 
-<iframe src="https://medium.com/media/e4f901145e90df9e90efa48b2b14b259" frameborder=0></iframe>
+```javascript
+let isForging = false;
+/**
+ * Запуск forging'а
+ */
+static startForging(pubKey) {
+    isForging = true;
+    
+    Blockchain.forge(pubKey);
+}
+
+/**
+ * Остановка forging'а
+ */
+static stopForging() {
+    isForging = false;
+}
+
+/**
+ * Процесс forging'а
+ */
+static forge(pubKey) {
+    if (!isForging) return;
+    
+    const latestBlock = Blockchain.latestBlock;
+    const timestamp = Date.now() / 1000; //в секундах
+    if (verifyHit(latestBlock, timestamp, pubKey)) {
+		const transactions = Mempool.getTransactionsForBlock();
+        const newBlock = generateBlock(latestBlock, transactions, pubKey, timestamp);
+        
+        Blockchain.addBlock(newBlock);
+    }
+    
+    setTimeout(Blockchain.forge(pubKey), 1000);
+}
+```
 
 На мой взгляд, не стоит подробно объяснять код выше, так как тут все тривиально: проверяем выполнение условия hit < target, если выполняется, берем транзакции из мемпула, генерируем и добавляем новый блок в блокчейн, после чего через секунду повторно запускаем функцию. Кроме этого созданы функции *startForging* и *stopForging* для непосредственного управления forging’ом.
+
+------
 
 ## Заключение
 
 Итак, в данной статье мы рассмотрели реализацию протокола Proof-of-Stake от NXT. Я надеюсь, что после прочтения у вас сложилось более полное представление о PoS майнинге. Конечно, данная реализация не является идеальной и имеет свои недостатки. Однако, на мой взгляд, она отлично иллюстрирует процесс forging’а.
 
+------
+
 ## Список использованной литературы
 
-• [Inside a Proof-of-Stake Cryptocurrency](http://chepurnoy.org/blog/2014/10/inside-a-proof-of-stake-cryptocurrency-part-1/)*
+* [Inside a Proof-of-Stake Cryptocurrency](http://chepurnoy.org/blog/2014/10/inside-a-proof-of-stake-cryptocurrency-part-1/)
 
-• [Whitepaper:Nxt](http://nxtwiki.org/wiki/Whitepaper:Nxt#Target_Value)*
+* [Whitepaper:Nxt](http://nxtwiki.org/wiki/Whitepaper:Nxt#Target_Value)
 
-• [Proof-of-stake](https://ru.bitcoinwiki.org/wiki/Proof-of-stake)*
+* [Proof-of-stake](https://ru.bitcoinwiki.org/wiki/Proof-of-stake)
